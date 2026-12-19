@@ -1,0 +1,385 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{makecell}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+% one token drawn as a small box; \vs is a visible space
+\newcommand{\tk}[1]{{\setlength{\fboxsep}{1.2pt}\fbox{\strut\texttt{#1}}}\hspace{0.6pt}}
+\newcommand{\vs}{\textvisiblespace}
+% >>> CHANGE THIS to your GitHub repository address <<<
+\newcommand{\repourl}{\url{https://github.com/YOUR-USERNAME/tokseg-icl}}
+\newcommand{\dacc}{\Delta\mathrm{Acc}}
+\newcommand{\dlp}{\Delta\log p}
+
+\begin{document}
+
+\title{Evaluating Tokenization Sensitivity in Few-Shot Exemplars for In-Context Learning}
+
+\author{\IEEEauthorblockN{Raziya Najafova and Narmin Aliyeva}
+\IEEEauthorblockA{Master of Science in Artificial Intelligence and Data Science\\
+UFAZ -- French-Azerbaijani University, Baku, Azerbaijan}}
+
+\maketitle
+
+\begin{abstract}
+Large language models (LLMs) learn tasks in context from a few demonstrations, but they read those demonstrations through a subword tokenizer. The same string can be split into many valid token sequences, and models normally see only one of them, the canonical one. We ask whether non-canonical segmentation that is confined to the demonstration inputs harms in-context learning (ICL), while the query and labels stay canonical. We build a string-preserving re-segmentation engine that splits a fraction $\alpha$ of demonstration tokens into smaller vocabulary tokens without changing a single byte of the prompt. We test it on Llama-3.1-8B, Qwen2.5-7B and Gemma-2-9B over four tasks, with a length-matched filler control and a query-perturbation control. Accuracy is unaffected: across 48 model--task--$\alpha$ cells the largest drop is 1.3 percentage points, and 42 cells are statistically equivalent to the canonical baseline within $\pm$2 points. The models do become slightly less confident: the log-probability of the correct label falls steadily with $\alpha$ in 10 of 12 model--task pairs, more than under the length control. Re-segmenting the query instead causes significant drops of up to 4.0 points, although it adds fewer tokens. Task vectors extracted from re-segmented demonstrations remain closer to the canonical ones than vectors built from a different set of demonstrations, and they work equally well when injected. Demonstrations are therefore a robust part of the prompt with respect to tokenization; the query is the fragile part.
+\end{abstract}
+
+\begin{IEEEkeywords}
+in-context learning, tokenization, robustness, large language models, task vectors
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+In-context learning (ICL) lets a language model perform a new task from $k$ demonstrations $D=\{(x_i,y_i)\}_{i=1}^{k}$ placed before a query, without changing its weights~\cite{brown2020}. Mechanistic work shows that the model compresses these demonstrations into a compact internal \emph{task vector} or \emph{function vector}~\cite{hendel2023,todd2024}.
+
+Before the model sees any text, a tokenizer such as Byte-Pair Encoding (BPE)~\cite{sennrich2016} or SentencePiece~\cite{kudo2018} turns it into token IDs. The tokenizer is deterministic and always returns the same \emph{canonical} segmentation. Yet the same string can usually be written with many other valid token sequences, for example \texttt{\vs beautifully} or \texttt{\vs beautiful}+\texttt{ly}. Recent work shows that models are surprisingly tolerant of such non-canonical inputs~\cite{zheng2025}, but also that segmentation can be exploited adversarially~\cite{geh2025}. These studies perturb the query or the whole prompt~\cite{chai2024,zheng2025}. The demonstrations themselves have not been studied in isolation, although they are where the model has to \emph{infer} the task.
+
+We isolate this case: the demonstration inputs are re-segmented, while the query and all labels keep their canonical tokens. We ask three questions.
+\begin{itemize}
+\item \textbf{RQ1:} Does demonstration re-segmentation reduce ICL accuracy? (H1: the drop grows with the split rate $\alpha$.)
+\item \textbf{RQ2:} Is any drop caused by the segmentation itself or only by the longer context? (H2: the effect is larger than for a length-matched filler.)
+\item \textbf{RQ3:} Do fragmented demonstrations produce a weaker task representation? (H3: task vectors are less similar to canonical ones and work worse when injected.)
+\end{itemize}
+
+Our contributions are: (i) a string-preserving re-segmentation engine that works for byte-level BPE and SentencePiece tokenizers and guarantees byte-identical prompts; (ii) a controlled study on three open models and four tasks with a length control, a query control and pre-defined equivalence bounds; and (iii) a task-vector analysis with a noise-floor baseline. The main finding is a robust null result for accuracy, a small but systematic loss of confidence, and a clear asymmetry: tokenization noise matters in the query, not in the demonstrations.
+
+\section{Related Work}
+
+\textbf{Tokenization robustness.} Chai et al.~\cite{chai2024} show that LLMs are sensitive to typos and struggle with tasks that need access to the inside of tokens, and Zhang et al.~\cite{zhang2025tok} relate symbolic and arithmetic failures to subword merging. Geh et al.~\cite{geh2025} use non-canonical segmentations of the same string to bypass safety alignment, and Sanz-Guerrero et al.~\cite{sanz2025} show that the tokenization of a single space after ``Answer:'' changes multiple-choice accuracy. Zheng et al.~\cite{zheng2025} find that models handle non-canonical tokenizations better than expected, with robustness falling as the segmentation moves further from the canonical one. Steger et al.~\cite{steger2026} report that stochastic tokenization during training improves robustness, and Kojima et al.~\cite{kojima2025} improve few-shot robustness to character noise by continual pre-training. All of these perturb the query or the whole input.
+
+\textbf{What demonstrations contribute.} Min et al.~\cite{min2022} show that ICL depends more on the label space, the input distribution and the format than on correct input--label pairs, and Raunak et al.~\cite{raunak2023} find that perturbing the source side of translation demonstrations matters less than perturbing the target side. This suggests that models may also tolerate damaged demonstration inputs.
+
+\textbf{Mechanisms of ICL.} Induction heads support copying from context~\cite{olsson2022}. Hendel et al.~\cite{hendel2023} and Todd et al.~\cite{todd2024} show that a single hidden-state vector can carry the task and can be transplanted into a zero-shot prompt; Saglam et al.~\cite{saglam2025} learn such representations from attention heads. These analyses assume canonical prompts. We reuse the task-vector method of~\cite{hendel2023} together with standard activation patching~\cite{zhang2024patching}.
+
+\section{Method}
+
+\subsection{Canonical and Non-canonical Tokenization}
+
+A tokenizer $\tau$ maps a string $s$ to a sequence of vocabulary tokens $\tau(s)=(t_1,\dots,t_n)$ whose concatenation is $s$. We call $\tau(s)$ the \emph{canonical} segmentation. Any other sequence of vocabulary tokens whose concatenation is also $s$ is \emph{non-canonical}. For example, if \texttt{\vs beautifully}, \texttt{\vs beautiful} and \texttt{ly} are all in the vocabulary, the word can be written with one token or with two. The decoded text is the same, but the model receives different token IDs. Because models are trained almost only on canonical sequences, non-canonical ones are unusual inputs even though they mean the same thing~\cite{zheng2025,geh2025}.
+
+\subsection{String-Preserving Re-segmentation}
+
+The full prompt is tokenized once, canonically, and we record the byte span of every token. A token is \emph{eligible} if (a) it lies completely inside a span that may be perturbed, (b) it is at least two bytes long, and (c) it can be cut into two parts that are both tokens of the vocabulary. The perturbed span of a demonstration starts at the space before the input, so that the first word is also eligible. For a split rate $\alpha$ we split exactly $\mathrm{round}(\alpha n)$ of the $n$ eligible tokens; the split point is drawn uniformly among the valid ones. Each eligible token receives one random priority, so the tokens split at $\alpha=0.10$ are a subset of those split at $0.25$, $0.50$ and $1.0$, which makes the dose--response comparison paired. Working with bytes instead of characters makes the engine correct for byte-level BPE (Llama, Qwen), where one token can hold part of a UTF-8 character, and for SentencePiece (Gemma), where \texttt{\_} marks a space and \texttt{<0xNN>} tokens are byte fallbacks. Every perturbed prompt is checked to decode to exactly the same bytes and text as the canonical prompt. Template tokens, labels and the answer position are never changed. Algorithm~\ref{alg:reseg} summarizes the procedure and Fig.~\ref{fig:example} shows an example.
+
+\begin{algorithm}[t]
+\caption{String-preserving re-segmentation}
+\label{alg:reseg}
+\small
+\begin{algorithmic}[1]
+\Require canonical tokens $t_1..t_n$ with byte spans, perturbable spans $S$, rate $\alpha$, seed
+\State $E \gets$ tokens inside $S$, $\ge2$ bytes, with a valid split
+\Comment{both parts in vocabulary}
+\For{each $t\in E$} draw priority $u_t\sim U(0,1)$ and a valid split point $c_t$ \EndFor
+\State $C \gets$ the $\mathrm{round}(\alpha|E|)$ tokens of $E$ with the smallest $u_t$
+\State replace every $t\in C$ by its two parts at $c_t$
+\State \textbf{assert} the decoded bytes equal those of the canonical prompt
+\end{algorithmic}
+\end{algorithm}
+
+\begin{figure}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}l@{\hspace{4pt}}l@{}}
+C0 & \tk{\vs a}\tk{\vs gripping}\tk{\vs ,}\tk{\vs beautifully}\tk{\vs acted}\tk{\vs drama}\\[3pt]
+C1 & \tk{\vs a}\tk{\vs grip}\tk{ping}\tk{\vs}\tk{,}\tk{\vs beautiful}\tk{ly}\tk{\vs acted}\tk{\vs drama}\\
+\end{tabular}
+\caption{One SST-2 demonstration input under the Llama-3 tokenizer, canonical (C0) and re-segmented at $\alpha=0.5$ (C1). Both sequences decode to the same string; only the token boundaries differ. The cut \texttt{\vs,}$\rightarrow$\texttt{\vs}+\texttt{,} is a \emph{space-only} split.}
+\label{fig:example}
+\end{figure}
+
+\subsection{Experimental Conditions}
+
+Each query is scored under five conditions built from the same demonstrations (Table~\ref{tab:conditions}). Fig.~\ref{fig:prompt} shows which parts of a prompt each condition touches. C1 is the condition of interest. C2 applies the same procedure to the query input only, and C3 combines the C1 and C2 perturbations. CL keeps the canonical prompt and adds, at its start, exactly as many tokens of neutral filler text as C1 added, so C1 and CL have identical lengths. Because the engine keeps the text byte-identical, C1 contains no character-level noise by construction.
+
+\begin{table}[t]
+\caption{Prompt conditions}
+\label{tab:conditions}
+\centering
+\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+Code & Demo inputs & Query & Role \\
+\midrule
+C0 & canonical & canonical & baseline \\
+C1 & re-segmented & canonical & demonstration sensitivity \\
+C2 & canonical & re-segmented & query control \\
+C3 & re-segmented & re-segmented & combined \\
+CL & canonical + filler & canonical & length control (length = C1) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\fbox{\parbox{0.93\columnwidth}{\footnotesize\ttfamily
+Review:\underline{\vs a gripping , beautifully acted drama}\\
+Sentiment: positive\\[2pt]
+Review:\underline{\vs the jokes fall flat and the pacing drags}\\
+Sentiment: negative\\[2pt]
+\rmfamily\textit{\dots\ 8 demonstrations in total \dots}\ttfamily\\[2pt]
+Review:\underline{\underline{\vs an unexpectedly moving film}}\\
+Sentiment:}}
+\caption{Prompt layout (SST-2). Single underline: demonstration inputs, re-segmented in C1. Double underline: query input, re-segmented in C2. Everything else, including the labels, always keeps its canonical tokens. The model is scored on the next token after the last ``Sentiment:''.}
+\label{fig:prompt}
+\end{figure}
+
+\subsection{Task Vectors}
+
+Following Hendel et al.~\cite{hendel2023}, we give the model $k=5$ demonstrations and a dummy query and take the residual-stream state at the last token, at layer $\ell$, as the task vector $v$. To test it, we run a zero-shot prompt \texttt{Q:\,$x$\textbackslash nA:} and replace the hidden state at the same layer and position with $v$ through a PyTorch forward hook; the task is solved if the top next token equals the first token of the gold answer. For every test query we extract, from the same demonstrations and dummy query, $v_{can}$ (canonical), $v_{pert}$ (C1 at $\alpha\in\{0.25,0.5,1.0\}$) and $v_{len}$ (CL). We also extract $v_{alt}$ from a \emph{different} canonical set of demonstrations. The similarity $\cos(v_{can},v_{alt})$ is the \emph{noise floor}: it tells how much a task vector changes when nothing but the choice of demonstrations changes. The layer $\ell^*$ is chosen on 50 development queries with $v_{can}$, and results are reported on held-out test queries.
+
+\section{Experimental Setup}
+
+\textbf{Models.} Llama-3.1-8B~\cite{llama3} and Qwen2.5-7B~\cite{qwen25} (byte-level BPE, 128k and 151k vocabularies) and Gemma-2-9B~\cite{gemma2} (SentencePiece, 256k vocabulary), all base models. All runs used a single Colab T4 GPU; weights were loaded in 4-bit NF4 quantization~\cite{dettmers2023} with float16 computation, identically for all models and conditions.
+
+\textbf{Tasks.} SST-2~\cite{socher2013,wang2019glue} (binary sentiment; queries from the GLUE validation set), AG-News~\cite{zhang2015char} (4 topics; queries from the test set), and the antonym and country--capital tasks of Todd et al.~\cite{todd2024}, split 70/30 into demonstration and query pools. Prompts follow simple templates, e.g.\ \texttt{Review:\,$x$\textbackslash nSentiment:\,$y$} with label words \emph{negative/positive}, \texttt{Article:\,$x$\textbackslash nTopic:\,$y$} with \emph{World/Sports/Business/Technology}, and \texttt{Q:\,$x$\textbackslash nA:\,$y$} for the word tasks. We use $k=8$ class-balanced demonstrations, 3 demonstration sets (seeds) and 300 balanced queries per task; the capital task has only 60 test pairs, so all 60 are used. Split rates are $\alpha\in\{0.10,0.25,0.50,1.0\}$. With 17 prompts per query this gives 48{,}960 scored prompts per model.
+
+\textbf{Scoring.} One forward pass per prompt. For classification, the prediction is the label word with the highest next-token log-probability; for the word tasks it is the top next token, compared with the first token of the gold answer~\cite{todd2024}. We report $\dacc=\mathrm{Acc}_{C0}-\mathrm{Acc}_{C}$ (positive means worse) and $\dlp=\log p_{C0}(y^\ast)-\log p_{C}(y^\ast)$, the drop in log-probability of the gold label $y^\ast$, which detects loss of confidence even when the prediction does not change.
+
+\textbf{Statistics.} All comparisons are paired on (seed, query). Seeds are averaged within each query, and queries are resampled 5{,}000 times (cluster bootstrap~\cite{efron1993}) for 95\% confidence intervals. We also run exact McNemar tests~\cite{mcnemar1947}. A null result needs its own test, because ``not significantly different'' does not mean ``the same''. Before running the experiments we therefore fixed an equivalence margin of $\delta=2$ percentage points (pp) and call a condition \emph{equivalent} to C0 if
+\begin{equation}
+-\delta < q_{0.05}(\dacc) \quad\text{and}\quad q_{0.95}(\dacc) < \delta,
+\end{equation}
+where $q$ are bootstrap quantiles, i.e.\ the 90\% interval of $\dacc$ lies inside the margin. This is the two one-sided tests procedure (TOST~\cite{schuirmann1987}) at level 0.05. The dose--response (H1) is tested with a logistic GEE~\cite{liang1986} of correctness on $\alpha$ and with a cluster-robust regression of $\log p(y^\ast)$ on $\alpha$, both clustered by query. p-values are Holm-corrected~\cite{holm1979} within each family of tests. Code, unit tests and raw outputs are available at \repourl.
+
+\section{Results}
+
+\subsection{Baselines and Size of the Manipulation}
+
+All models learn every task in context (Table~\ref{tab:baseline}): accuracy rises from zero-shot to $k=8$, and the canonical C0 accuracy of the main grid is well above chance. Country--capital is near ceiling (96--100\%), so it can show little accuracy change.
+
+\begin{table}[t]
+\caption{Accuracy (\%) at $k=0$ / $k=8$ (baseline run, 100 queries) / C0 of the main grid ($k=8$, 300 queries; capital: 60)}
+\label{tab:baseline}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & SST-2 & AG-News & Antonym & Capital \\
+\midrule
+Llama-3.1-8B & 74 / 95 / 95.0 & 76 / 91 / 87.2 & 0 / 66 / 62.2 & 7 / 100 / 100.0 \\
+Qwen2.5-7B & 61 / 95 / 93.9 & 56 / 84 / 84.1 & 6 / 73 / 68.2 & 15 / 100 / 100.0 \\
+Gemma-2-9B & 64 / 97 / 96.1 & 89 / 89 / 89.0 & 0 / 68 / 64.1 & 0 / 96 / 96.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:perturb} shows what the manipulation does. At $\alpha=1.0$, C1 makes SST-2 prompts about 41\% and AG-News prompts about 65\% longer; the word tasks have one-word inputs and grow by 11--15\%. Between 9\% and 35\% of all splits only detach the leading space of a word. The queries of the word tasks contain on average 1--1.5 eligible tokens, so C2 leaves almost every query unchanged for $\alpha\le0.25$; for these tasks C2 and C3 are meaningful only at $\alpha=1.0$.
+
+\begin{table}[t]
+\caption{Size of the manipulation. Values are ranges over the three tokenizers ($k=8$). Prompt length is that of the canonical prompt C0; eligible tokens are the tokens that can be split, in all demonstration inputs together and in the query; space-only splits is the share of splits that only detach the leading space of a word.}
+\label{tab:perturb}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & Prompt & \multicolumn{2}{c}{Eligible tokens} & \multicolumn{2}{c}{Length increase} & Space-only \\
+ & length & \multicolumn{2}{c}{(per prompt)} & \multicolumn{2}{c}{under C1 (\%)} & splits \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Task & (tokens) & demos & query & $\alpha{=}0.5$ & $\alpha{=}1$ & (\%) \\
+\midrule
+SST-2 & 148--156 & 63--64 & 20.5--20.6 & 20--21 & 41--42 & 32--35 \\
+AG-News & 457--472 & 293--312 & 40.9--43.3 & 31--34 & 62--68 & 28--30 \\
+Antonym & 70--71 & 8 & 1.0--1.1 & 6 & 11--12 & 10--18 \\
+Capital & 82--90 & 11--13 & 1.2--1.5 & 7--8 & 14--15 & 9--22 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig_pooled.pdf}
+\caption{Effect of each condition averaged over the 12 model--task pairs (error bars: 95\% CI of the average). Positive values mean worse than the canonical prompt C0.}
+\label{fig:pooled}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_dose.pdf}
+\caption{Drop in gold-label log-probability ($\dlp$, positive = less confident than C0) for each model and task. Solid lines with 95\% CIs: demonstrations re-segmented (C1). Dashed lines: length-matched filler (CL) with the same number of added tokens.}
+\label{fig:dose}
+\end{figure*}
+
+\subsection{RQ1: Demonstration Re-segmentation Does Not Change Accuracy}
+
+Re-segmenting the demonstrations has no practical effect on accuracy. Over all 48 model--task--$\alpha$ cells of C1, $\dacc$ lies between $-1.1$ and $+1.3$~pp, no McNemar test is significant after Holm correction, and 42 of 48 cells are equivalent to C0 within $\pm2$~pp. The six remaining cells have small point estimates (at most 1.3~pp) but intervals slightly wider than the margin. Averaged over the 12 model--task pairs, $\dacc$ is 0.13~pp at $\alpha=1.0$ (95\% CI $-0.24$ to $0.50$; Fig.~\ref{fig:pooled}a). The logistic dose--response slope is not significantly negative for any pair after correction. H1 is therefore not supported for accuracy.
+
+The models do lose some confidence. The gold-label log-probability falls steadily with $\alpha$ (Fig.~\ref{fig:pooled}b): the regression slope is negative and significant after Holm correction in 10 of 12 model--task pairs (slopes between $-0.017$ and $-0.140$ nats per unit $\alpha$). The two exceptions are SST-2 for Qwen and Gemma (Fig.~\ref{fig:dose}); for Qwen on SST-2 the gold label even becomes slightly \emph{more} likely. On average, $\dlp=0.063$ nats at $\alpha=1.0$ (CI 0.057--0.069), which means the correct label becomes about 6\% less probable ($e^{-0.063}\approx0.94$). This is too small to flip predictions, which is why accuracy does not move.
+
+\subsection{RQ2: Segmentation, Not Length, Lowers Confidence}
+
+The length control does not change accuracy either: no CL cell differs from C0 after correction, and no C1--CL accuracy contrast is significant (0 of 48). For confidence the two conditions differ. CL leaves $\dlp$ close to zero (0.009 at $\alpha=1.0$, Fig.~\ref{fig:pooled}b), whereas C1 lowers it clearly, and C1 is significantly below CL in 32 of 48 cells after Holm correction (8 at every $\alpha$). The exceptions include all four Llama AG-News cells, where the filler alone lowers confidence about as much as re-segmentation, and most of Qwen's SST-2 cells. Fig.~\ref{fig:dose} shows the per-task picture: for most model--task pairs the solid C1 line rises with $\alpha$ while the dashed CL line stays close to zero. H2 is thus supported for confidence but not for accuracy: the small loss of confidence comes from the re-segmentation itself, not from the extra tokens.
+
+\subsection{The Query Is the Fragile Part}
+
+Re-segmenting the query (C2) is clearly more harmful than re-segmenting the demonstrations (Table~\ref{tab:alpha1}). At $\alpha=1.0$ the average accuracy drop is 2.1~pp (CI 1.5--2.8) for C2 against 0.1~pp for C1, and three C2 cells (Llama on SST-2, AG-News and antonym, 2.9--4.0~pp) remain significant after Holm correction; the largest point estimate is 5.6~pp for Gemma on country--capital, from only 60 queries. This happens although C2 adds far fewer tokens than C1: for SST-2 at $\alpha=1.0$, C2 adds about 21 tokens and C1 about 64. Combining both (C3) looks like C2: the demonstration perturbation adds little on top of the query perturbation.
+
+\begin{table}[t]
+\caption{Effects at $\alpha=1.0$: $\dacc$ in pp (positive = worse than C0) and $\dlp$ in nats. Bold$^\dagger$: McNemar test significant after Holm correction.}
+\label{tab:alpha1}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}llrrrrrrr@{}}
+\toprule
+ & & \multicolumn{4}{c}{$\dacc$ (pp)} & \multicolumn{3}{c}{$\dlp$} \\
+\cmidrule(lr){3-6}\cmidrule(l){7-9}
+Model & Task & C1 & C2 & C3 & CL & C1 & C2 & CL \\
+\midrule
+\multirow{4}{*}{Llama-3.1-8B} & SST-2 & -0.4 & \textbf{+3.4}$^\dagger$ & \textbf{+4.4}$^\dagger$ & -0.2 & +0.066 & +0.082 & +0.009 \\
+ & AG-News & -0.9 & \textbf{+2.9}$^\dagger$ & +0.4 & -1.2 & +0.031 & +0.048 & +0.034 \\
+ & Antonym & +1.1 & \textbf{+4.0}$^\dagger$ & \textbf{+4.2}$^\dagger$ & -0.4 & +0.086 & +0.292 & +0.037 \\
+ & Capital & 0.0 & +1.1 & +1.1 & 0.0 & +0.038 & +0.039 & -0.007 \\
+\midrule
+\multirow{4}{*}{Qwen2.5-7B} & SST-2 & -0.6 & +0.6 & 0.0 & -0.2 & -0.015 & +0.033 & -0.010 \\
+ & AG-News & -0.6 & +1.9 & +1.4 & +1.7 & +0.125 & +0.081 & +0.038 \\
+ & Antonym & +1.3 & +2.8 & \textbf{+3.8}$^\dagger$ & +0.9 & +0.142 & +0.169 & +0.043 \\
+ & Capital & 0.0 & +0.6 & +0.6 & 0.0 & +0.024 & +0.064 & +0.005 \\
+\midrule
+\multirow{4}{*}{Gemma-2-9B} & SST-2 & -0.1 & +1.2 & +0.6 & +0.2 & +0.010 & +0.042 & -0.009 \\
+ & AG-News & +0.3 & -0.1 & +0.3 & -0.4 & +0.011 & +0.040 & -0.027 \\
+ & Antonym & +1.3 & +1.6 & +1.8 & -1.9 & +0.126 & +0.108 & +0.004 \\
+ & Capital & 0.0 & +5.6 & +5.0 & 0.0 & +0.116 & +0.185 & -0.014 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Which Predictions Change?}
+
+An unchanged accuracy does not mean that every prediction stays the same. Table~\ref{tab:flip} gives the share of queries whose prediction differs from C0 at $\alpha=1.0$. On the classification tasks C1 changes 1--6\% of the predictions, on antonym about 10\%. However, the length control changes almost as many predictions (8--10\% on antonym), and the changes go in both directions. On antonym at $\alpha=1.0$, for example, C1 turned 26--34 correct answers wrong but also 16--22 wrong answers correct (out of 900 prompts per model), so the net change stays around 1~pp. Most of these changes are therefore unstable predictions that any small change of the prompt can flip, not errors caused by the segmentation. Re-segmenting the query changes clearly more predictions, up to 20\% for Llama on antonym, and there losses dominate (65 answers turned wrong against 29 turned right).
+
+\begin{table}[t]
+\caption{Share of predictions (\%) that differ from C0 at $\alpha=1.0$}
+\label{tab:flip}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{Llama-3.1-8B} & \multicolumn{3}{c}{Qwen2.5-7B} & \multicolumn{3}{c}{Gemma-2-9B} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(l){8-10}
+Task & C1 & CL & C2 & C1 & CL & C2 & C1 & CL & C2 \\
+\midrule
+SST-2 & 2.9 & 1.3 & 6.1 & 1.9 & 0.9 & 3.2 & 1.2 & 1.1 & 2.6 \\
+AG-News & 2.2 & 3.1 & 5.7 & 6.4 & 3.1 & 6.0 & 3.8 & 2.0 & 3.2 \\
+Antonym & 9.7 & 7.8 & 20.3 & 9.8 & 8.0 & 14.6 & 10.3 & 9.7 & 13.3 \\
+Capital & 0.0 & 0.0 & 1.1 & 0.0 & 0.0 & 0.6 & 1.1 & 0.0 & 5.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig_cosine.pdf}
+\caption{Cosine similarity between canonical task vectors and vectors from re-segmented demonstrations (C1), the length control (CL) and a different canonical demonstration set (noise floor), across layers, antonym task. The vertical line marks the injection layer $\ell^*$ selected on development queries.}
+\label{fig:cosine}
+\end{figure*}
+
+\subsection{Ablation: Splits Inside Words}
+
+To check that space-only splits (Table~\ref{tab:perturb}) do not drive the results, we repeated C0, C1 and CL on SST-2 and AG-News while forbidding them, so that every split falls inside a word. The prompts still become 37--63\% longer at $\alpha=1.0$. The conclusions do not change (Table~\ref{tab:ablation}): C1 is equivalent to C0 in 23 of 24 cells (the exception is a 0.8~pp \emph{improvement} for Qwen on SST-2), and the confidence loss keeps almost the same size, e.g.\ $\dlp=0.052$ instead of 0.066 for Llama on SST-2. Most of the confidence effect therefore comes from cuts inside words, not from separating words from their spaces.
+
+\begin{table}[t]
+\caption{C1 at $\alpha=1.0$ with all splits and with space-only splits forbidden (in-word)}
+\label{tab:ablation}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{$\dacc$ (pp)} & \multicolumn{2}{c}{$\dlp$} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+Model & Task & all & in-word & all & in-word \\
+\midrule
+Llama-3.1-8B & SST-2 & -0.4 & -0.1 & +0.066 & +0.052 \\
+Llama-3.1-8B & AG-News & -0.9 & +0.3 & +0.031 & +0.046 \\
+Qwen2.5-7B & SST-2 & -0.6 & -0.8 & -0.015 & -0.014 \\
+Qwen2.5-7B & AG-News & -0.6 & +0.1 & +0.125 & +0.114 \\
+Gemma-2-9B & SST-2 & -0.1 & +0.2 & +0.010 & +0.010 \\
+Gemma-2-9B & AG-News & +0.3 & +0.4 & +0.011 & +0.015 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{RQ3: Task Representations Stay Intact}
+
+Table~\ref{tab:tv} and Fig.~\ref{fig:cosine} show the antonym task, which has 200 test queries. Injecting $v_{can}$ at the selected layer recovers most of the gap between zero-shot (0--1.5\%) and full ICL (68--73\%), reproducing the finding of Hendel et al.~\cite{hendel2023}. Vectors from re-segmented demonstrations are almost identical to canonical ones: at $\ell^*$ and $\alpha=1.0$, $\cos(v_{can},v_{pert})$ is 0.980--0.995. This is much higher than the noise floor $\cos(v_{can},v_{alt})$ of 0.914--0.969 and even higher than the similarity to the length-control vectors (all differences significant, bootstrap $p<0.001$). Similarity decreases slightly as $\alpha$ grows but, for this task, never falls below the noise floor at any layer. When injected, $v_{pert}$ performs like $v_{can}$: the differences are at most 2.0~pp and none is significant. For Gemma, switching to a different set of demonstrations ($v_{alt}$) costs 4.5~pp, a larger change than any re-segmentation. The country--capital task shows the same cosine pattern ($\cos(v_{can},v_{pert})$ 0.983--0.997 vs.\ noise floor 0.952--0.982, 60 queries); its injection test has only 10 held-out queries and is not interpreted. H3 is not supported. Table~\ref{tab:summary} summarizes the outcome of all three hypotheses.
+
+\begin{table}[t]
+\caption{Task vectors, antonym task (200 test queries): accuracy (\%) and cosine similarity to $v_{can}$ at the selected layer $\ell^*$}
+\label{tab:tv}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.1pt}
+\begin{tabular}{@{}lcccccccccc@{}}
+\toprule
+ & & \multicolumn{6}{c}{accuracy (\%)} & \multicolumn{3}{c}{cosine to $v_{can}$} \\
+\cmidrule(lr){3-8}\cmidrule(l){9-11}
+ & & zero & & & \multicolumn{2}{c}{$v_{pert}$} & & $v_{pert}$ & $v_{len}$ & \\
+Model & $\ell^*$ & shot & ICL & $v_{can}$ & .5 & 1.0 & $v_{alt}$ & 1.0 & 1.0 & $v_{alt}$ \\
+\midrule
+Llama-3.1-8B & 14 & 0.0 & 68.0 & 63.0 & 61.5 & 61.0 & 62.0 & 0.980 & 0.972 & 0.914 \\
+Qwen2.5-7B & 18 & 1.5 & 73.0 & 62.5 & 61.5 & 62.0 & 62.5 & 0.992 & 0.985 & 0.964 \\
+Gemma-2-9B & 25 & 0.0 & 69.0 & 53.0 & 51.5 & 52.5 & 48.5 & 0.995 & 0.992 & 0.969 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Summary of the hypotheses}
+\label{tab:summary}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{0.27\columnwidth}p{0.66\columnwidth}@{}}
+\toprule
+Hypothesis & Outcome \\
+\midrule
+H1: accuracy falls with $\alpha$ & Not supported for accuracy (42/48 cells equivalent within $\pm$2 pp, no significant slope). Confidence falls with $\alpha$ in 10/12 pairs. \\
+H2: effect larger than length alone & Supported for confidence (C1 below CL in 32/48 cells), not for accuracy (0/48). \\
+H3: weaker task vectors & Not supported: $v_{pert}$ stays above the noise floor and injects as well as $v_{can}$. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+
+The three models infer the task from demonstrations whose segmentation has been changed as much as possible ($\alpha=1.0$: every eligible token split) with no measurable loss of accuracy, and their internal task vectors barely move. We see three reasons that fit our data. First, demonstrations are redundant: with eight examples the model can recover the label space and format, which Min et al.~\cite{min2022} identify as the main ingredients of ICL, even if each example is read slightly less well. Second, the query is different: it is the only place where the model must understand the exact input, so any reading error goes directly into the answer. This explains why C2 hurts more than C1 with fewer added tokens. Third, the vectors that carry the task are built at the last token, after many layers of processing. A plausible explanation, which we did not test directly, is that early layers re-assemble words from their pieces, so that the task representation is left almost unchanged, as we observe.
+
+Our results agree with Zheng et al.~\cite{zheng2025}, who find that models handle non-canonical tokenizations better than expected, and they refine the picture for ICL: where the non-canonical tokens appear matters. Chai et al.~\cite{chai2024} and Geh et al.~\cite{geh2025} show large effects when the input that the model must answer about is changed; our C2 condition reproduces this direction on a small scale, while C1 shows that the same kind of change in the demonstrations is almost harmless. This is consistent with Min et al.~\cite{min2022}: if demonstrations mostly communicate format and label space, their exact reading is not critical.
+
+The loss of confidence is small but systematic and is not explained by length. It shows that the model does notice the unusual segmentation, but the effect is an order of magnitude too small to change decisions on these tasks. For practitioners, this means that demonstrations taken from sources with different tokenization or pre-processing are not a risk for accuracy, while the query should be tokenized canonically. It also shows that the probability of the correct answer is a more sensitive measure than accuracy for robustness studies of this kind: in our data it detected effects that accuracy could not.
+
+\section{Limitations}
+
+We study three base models of 7--9B parameters loaded in 4-bit precision on a T4 GPU; larger, instruction-tuned or full-precision models may behave differently. The prompts are plain text without chat templates. Split points are random; an adversarial choice of splits~\cite{geh2025} could have larger effects. The word tasks are scored on the first token only, which underestimates absolute accuracy equally in all conditions. The country--capital task is small (60 queries) and near ceiling, so it has little power. Our task vectors follow Hendel et al.~\cite{hendel2023}; the causal-head function vectors of Todd et al.~\cite{todd2024} are left for future work.
+
+Natural next steps are instruction-tuned and larger models, tasks with longer outputs such as translation, adversarially chosen instead of random splits, and a layer-by-layer analysis of where the model re-assembles split words.
+
+\section{Conclusion}
+
+We isolated non-canonical tokenization in the demonstrations of few-shot prompts with a byte-preserving re-segmentation engine and tested it on three open models and four tasks with length and query controls. Demonstration re-segmentation leaves accuracy unchanged within $\pm2$~pp in 42 of 48 settings and does not damage task vectors, but it slightly and consistently lowers the model's confidence, more than a length-matched filler does. Re-segmenting the query is clearly more harmful. ICL is robust to how its demonstrations are tokenized; the query is where tokenization matters.
+
+\section*{Ethics and Reproducibility}
+We use only open-weight models and public benchmark datasets; no human subjects or private data are involved. All seeds, prompts, code, unit tests and raw outputs are released at \repourl.
+
+\section*{AI Use Disclosure}
+An AI assistant (Claude, Anthropic) was used to implement the experimental pipeline and its unit tests, to prepare the step-by-step execution notebooks, and to help draft this paper and its figures from our results. The authors ran all experiments, checked all intermediate outputs, verified every reported number against the result files, and take full responsibility for the content.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

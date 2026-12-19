@@ -1,0 +1,14 @@
+torch>=2.3
+transformers>=4.45
+accelerate>=0.33
+datasets>=2.20
+tokenizers>=0.19
+numpy
+pandas
+scipy
+statsmodels
+matplotlib
+pytest
+# offline Llama-3 tokenizer for tests/smoke test (optional)
+llama-models
+tiktoken
