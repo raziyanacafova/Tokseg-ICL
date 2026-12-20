@@ -16,8 +16,7 @@
 % one token drawn as a small box; \vs is a visible space
 \newcommand{\tk}[1]{{\setlength{\fboxsep}{1.2pt}\fbox{\strut\texttt{#1}}}\hspace{0.6pt}}
 \newcommand{\vs}{\textvisiblespace}
-% >>> CHANGE THIS to your GitHub repository address <<<
-\newcommand{\repourl}{\url{https://github.com/YOUR-USERNAME/tokseg-icl}}
+\newcommand{\repourl}{\url{https://github.com/raziyanacafova/Tokseg-ICL}}
 \newcommand{\dacc}{\Delta\mathrm{Acc}}
 \newcommand{\dlp}{\Delta\log p}
 
@@ -95,7 +94,7 @@ The full prompt is tokenized once, canonically, and we record the byte span of e
 C0 & \tk{\vs a}\tk{\vs gripping}\tk{\vs ,}\tk{\vs beautifully}\tk{\vs acted}\tk{\vs drama}\\[3pt]
 C1 & \tk{\vs a}\tk{\vs grip}\tk{ping}\tk{\vs}\tk{,}\tk{\vs beautiful}\tk{ly}\tk{\vs acted}\tk{\vs drama}\\
 \end{tabular}
-\caption{One SST-2 demonstration input under the Llama-3 tokenizer, canonical (C0) and re-segmented at $\alpha=0.5$ (C1). Both sequences decode to the same string; only the token boundaries differ. The cut \texttt{\vs,}$\rightarrow$\texttt{\vs}+\texttt{,} is a \emph{space-only} split.}
+\caption{One SST-2 demonstration input under the Llama-3 tokenizer, canonical (C0) and re-segmented at $\alpha=0.5$ (C1). Both sequences decode to the same string; only the token boundaries differ. The cut \tk{\vs,}$\;\rightarrow\;$\tk{\vs}\tk{,} is a \emph{space-only} split.}
 \label{fig:example}
 \end{figure}
 
@@ -259,7 +258,7 @@ Model & Task & C1 & C2 & C3 & CL & C1 & C2 & CL \\
 
 \subsection{Which Predictions Change?}
 
-An unchanged accuracy does not mean that every prediction stays the same. Table~\ref{tab:flip} gives the share of queries whose prediction differs from C0 at $\alpha=1.0$. On the classification tasks C1 changes 1--6\% of the predictions, on antonym about 10\%. However, the length control changes almost as many predictions (8--10\% on antonym), and the changes go in both directions. On antonym at $\alpha=1.0$, for example, C1 turned 26--34 correct answers wrong but also 16--22 wrong answers correct (out of 900 prompts per model), so the net change stays around 1~pp. Most of these changes are therefore unstable predictions that any small change of the prompt can flip, not errors caused by the segmentation. Re-segmenting the query changes clearly more predictions, up to 20\% for Llama on antonym, and there losses dominate (65 answers turned wrong against 29 turned right).
+An unchanged accuracy does not mean that every prediction stays the same. Table~\ref{tab:flip} gives the share of queries whose prediction differs from C0 at $\alpha=1.0$. On the classification tasks C1 changes 1--6\% of the predictions, on antonym about 10\%. However, the length control changes almost as many predictions (8--10\% on antonym), and the changes go in both directions. On antonym at $\alpha=1.0$, for example, C1 turned 26--34 correct answers wrong but also 16--22 wrong answers correct (out of 900 prompts per model), so the net change stays around 1~pp. The remaining changed predictions, about half of them, replace one wrong answer by another wrong answer, which is possible on the open-vocabulary word tasks and does not affect accuracy. Most of these changes are therefore unstable predictions that any small change of the prompt can flip, not errors caused by the segmentation. Re-segmenting the query changes clearly more predictions, up to 20\% for Llama on antonym, and there losses dominate (65 answers turned wrong against 29 turned right).
 
 \begin{table}[t]
 \caption{Share of predictions (\%) that differ from C0 at $\alpha=1.0$}
