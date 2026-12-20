@@ -25,6 +25,12 @@ run_tests() {
 reproduce() {
   banner "2/2 recompute statistics, tables and figures from runs/"
   unpack_runs
+  for pat in behavioral ablation_nospace taskvec; do
+    if ! ls runs/${pat}_*.jsonl >/dev/null 2>&1; then
+      echo "ERROR: no runs/${pat}_*.jsonl files found. Upload the result files from Google Drive (MyDrive/tokseg/runs) into the runs/ folder of the repository." >&2
+      exit 1
+    fi
+  done
   rm -rf "$CHECK" && mkdir -p "$CHECK"
   python -m tokseg.analysis --behavioral runs/behavioral_*.jsonl --task_vectors runs/taskvec_*.jsonl \
          --out "$CHECK/main" --margin 0.02 --boot 5000
