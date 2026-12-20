@@ -1,0 +1,12 @@
+# Exact versions for the Docker image (CPU only). PyTorch comes from the CPU-only index (see Dockerfile).
+transformers==5.27.1
+tokenizers==0.23.3
+datasets==5.2.0
+numpy==2.5.3
+pandas==3.0.5
+scipy==1.18.1
+statsmodels==0.15.0
+matplotlib==3.11.2
+pytest==9.1.1
+tiktoken==0.14.0
+llama-models==0.3.0

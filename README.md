@@ -24,6 +24,7 @@ tokseg/                 the Python package (PyTorch + Hugging Face transformers)
   analysis.py           statistics, tables and figures
 tests/                  unit tests (pytest), e.g. every perturbed prompt decodes to the identical text
 notebooks/              the five Colab notebooks used to run the study (clean, without outputs)
+Dockerfile, docker/     CPU image that runs the tests and reproduces all results from runs/
 scripts/                pre-study, command-line run of everything, smoke test, merge of split result files
 runs/                   raw outputs: one JSON line per scored prompt
 results/                tables (CSV), report.md and figures produced by notebook 05
@@ -59,6 +60,14 @@ python paper/scripts/make_figures.py
 python -m pytest -q tests                 # engine and patching tests
 python scripts/smoke_test.py              # whole pipeline on a tiny random model (a few minutes)
 ```
+
+**Or do steps 1 and 2 with Docker** (no Python setup needed; CPU only; the first build takes about 10–20 minutes):
+```bash
+docker build -t tokseg-icl .
+docker run --rm tokseg-icl                                   # tests + full reproduction
+docker run --rm -v "$PWD/output:/app/output" tokseg-icl      # same, and save the recomputed tables and figures to ./output
+```
+The container runs the unit tests and the smoke test, recomputes every statistic from `runs/`, checks that the numbers match the published files in `results/`, and rebuilds the paper's tables and figures. Single steps: `docker run --rm tokseg-icl test`, `... reproduce`, `... bash` (opens a shell inside the container). The GPU experiments (step 3) are not part of the image: they need an NVIDIA GPU and gated model downloads, and were run on Google Colab.
 
 **3. Re-run the experiments (GPU).** Open the notebooks in `notebooks/` in Google Colab and run them in order:
 
